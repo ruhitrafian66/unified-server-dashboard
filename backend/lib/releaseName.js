@@ -60,8 +60,24 @@ export const episodeOf = (filePath = '') => {
   return null;
 };
 
-export const hasReleaseMarkers = (raw = '') =>
-  /(19|20)\d{2}|S\d{1,2}|Season\s?\d|2160p|1080p|720p|web[- .]?dl|webrip|bluray|bdrip|hdtv|x26[45]|hevc/i.test(raw);
+// Kinds of release metadata. Each kind counts once, and every token must stand
+// alone as a word, so "PS5 captures" or "Docs2" carry none and "Taxes 2023"
+// carries one (a year).
+const MARKER_KINDS = [
+  /\b(19|20)\d{2}\b/,                                                 // year
+  /\b(S\d{1,2}(E\d{1,3})?|Season\s?\d{1,2})\b/i,                      // season / episode
+  /\b(2160p|1080p|720p|576p|480p|4k|uhd)\b/i,                         // resolution
+  /\b(web[- ]?dl|webrip|blu-?ray|bdrip|brrip|dvdrip|hdtv|remux)\b/i,  // source
+  /\b(x26[45]|h ?26[45]|hevc|xvid)\b/i,                               // codec
+];
+
+/** How many kinds of release metadata a name carries (0–5). */
+export const releaseMarkerCount = (raw = '') => {
+  const s = raw.replace(/[._]+/g, ' ');
+  return MARKER_KINDS.filter((re) => re.test(s)).length;
+};
+
+export const hasReleaseMarkers = (raw = '') => releaseMarkerCount(raw) > 0;
 
 export const parseRelease = (raw = '') => {
   let s = raw.replace(STRIP_EXT, '').replace(SITE_PREFIX, '');

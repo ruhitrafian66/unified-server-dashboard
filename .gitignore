@@ -1,5 +1,7 @@
 # Dependencies
 node_modules/
+# Kept by scripts/deploy.sh until a deploy is healthy
+node_modules.prev/
 # NOTE: package-lock.json is intentionally committed for reproducible CI/CD builds.
 
 # Build output

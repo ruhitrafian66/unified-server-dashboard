@@ -247,6 +247,14 @@ const readVolumes = async () => {
   return [...byDev.values()].map(({ mountPoint, ...v }) => v);
 };
 
+// Where a LAN browser reaches the other web UIs. Optional: without these the
+// UI falls back to this host's default ports (8080, 32400), which is wrong
+// when those ports are only published on loopback behind a reverse proxy.
+const EXTERNAL_LINKS = {
+  qbittorrent: process.env.QBITTORRENT_PUBLIC_URL || null,
+  plex: process.env.PLEX_PUBLIC_URL || null,
+};
+
 const MONITORED_SERVICES = (process.env.MONITORED_SERVICES || 'smbd,ssh,dashboard-deploy.timer')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -342,6 +350,7 @@ router.get('/overview', h(async (req, res) => {
     services: val(services) ?? [],
     containers: val(containers) ?? [],
     torrentClient: val(torrentClient),
+    links: EXTERNAL_LINKS,
     deploy: getDeployInfo(),
     errors,
   });

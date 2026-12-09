@@ -13,7 +13,7 @@ React PWA + Express backend that runs on a 2 GB OrangePi and manages qBittorrent
 ## Working rules
 
 - A push to `master` is a production deploy: CI goes green, the `deploy-ready` tag moves, the server installs it within ~2 minutes. Work on a branch.
-- There is no test suite or linter. CI builds the frontend and boots the backend against a temp `DATA_DIR` (`.github/workflows/deploy.yml`); do the same locally to check a backend change.
+- There is no linter. `npm test` covers the name parsers and the library rules and routes (on a temp folder); `npm run test:deploy` runs `scripts/deploy.sh` in a sandbox. CI runs both, builds the frontend and boots the backend against a temp `DATA_DIR` (`.github/workflows/deploy.yml`); do the same locally to check a backend change.
 - Test anything that adds torrents against a mock qBittorrent and a staging instance on another port: `torrents/add` on the real one really adds.
 - Test library delete and cleanup against a temp `LIBRARY_PATH`: those endpoints remove real media.
 - Stage files by name. The repo root holds untracked, unrelated files (`PROTONDRIVE_*.md`).
@@ -38,11 +38,6 @@ Audit of 2026-11-16, line numbers as of commit `befc6ea`. When you fix one, dele
 
 ### Library / Storage
 
-- **L1 · medium · live** — Sidecar files of a single-file movie are separate items. Deleting the movie leaves `<name>.en.srt` etc. behind, each listed as its own "leftover" row. `scanLibrary` makes one item per top-level file (`backend/routes/library.js:241`) and `DELETE /items/:id` removes only that path (`:386`). Fix: fold top-level sidecars that share a video's stem into the video's item; report sidecars with no video as junk.
-- **L2 · medium · code** — The duplicate flag keys on kind + title + year only (`library.js:294-304`). Two seasons or two episodes of one show are flagged "Duplicate" with "Delete one to free space"; a real duplicate where only one name carries the year is missed. Fix: for TV, require overlapping season/episode sets; compare years only when both names have one.
-- **L3 · medium · code** — Cleanup removes only the first 200 junk entries. `junk.items` is truncated for the response (`library.js:332`) and `POST /cleanup` iterates that truncated list (`:396`), while the UI promises `junk.count`. Fix: keep the full list server-side and truncate only what is sent.
-- **L4 · medium · code** — `hasReleaseMarkers` (`backend/lib/releaseName.js:63`) matches any year or `S<digit>` substring, so a personal folder without video ("Taxes 2023", "PS5 captures", "Docs2") is classed `leftover` and becomes deletable. Fix: word boundaries, and require two markers or a torrent match before calling a folder `leftover`.
-- **L5 · low · code** — Cleanup removes "Empty folder" junk with a recursive `fs.rm` (`library.js:403`), and empty folders are flagged even when qBittorrent is unreachable (`:259`). Fix: `fs.rmdir`, which fails safely if the folder gained files, and skip empty-folder junk when the torrent list is unavailable.
 - **L6 · low · code** — Loose-file season fallback (`library.js:150-157`) numbers episodes in unsorted readdir order and also counts the same files as `extras` (`:174`). `episodeOf` never sees the top-level folder name, so `Show Season 2/Episode 04.mkv` is not recognised.
 - **L7 · low · code** — Poster lookups run inside the scan (`library.js:306`). With TMDB unreachable, every uncached item waits up to 20 s, on every scan, because failures are not cached.
 
@@ -57,16 +52,13 @@ Audit of 2026-11-16, line numbers as of commit `befc6ea`. When you fix one, dele
 
 ### Frontend
 
-- **F1 · medium · live** — The Home quick link to qBittorrent points at `http://<host>:8080` (`frontend/src/pages/Dashboard.jsx:14-18`), which is loopback-only on the server. Fix: take external links from server configuration through `/overview`.
 - **F2 · low · code** — The Past Shows progress bar resets 3 s after the POST returns, because the `finally` at `frontend/src/pages/PastShows.jsx:106-113` runs before the job ends. Download re-enables while the job is still running.
 - **F3 · low · code** — `QueuePopup` (`frontend/src/components/QueuePopup.jsx:22-27`) marks the first waiting item "processing", leaves out the job that is running (`current`), and prints `S01Eundefined` for season-pack jobs.
 - **F4 · low · code** — A stale response can overwrite a newer one: range switches in `HistoryCard.jsx:24-34`, and the type-ahead show search in `OngoingShows.jsx` and `PastShows.jsx`, which also sends one TMDB request per keystroke.
 
 ### Deploy / server
 
-- **D1 · medium · code** — Rollback after a failed build restores the wrong frontend. `frontend/dist.prev` is replaced only after a successful build (`scripts/deploy.sh:93`), so when the build fails `rollback` (`:134`) swaps the live build for the one from the deploy before it. Fix: restore `dist.prev` only when this run did the swap.
-- **D2 · medium · code** — `install_and_build` runs with `set -e` suspended, because it is called as `install_and_build || rollback` (`deploy.sh:145`), and `npm ci` empties `node_modules` in place. A failed install leaves the live service without dependencies, the rollback's `npm ci || true` fails the same way, and the commit is never retried. Fix: `|| return 1` on each step, and keep a hardlinked copy of `node_modules` to restore offline.
 - **D3 · low · live** — An unknown `/assets/*` path returns `index.html` with 200 (`backend/server.js:83`). Harmless while the app is one bundle; a blank page after a deploy if code-splitting is ever added. Fix: 404 for paths with a file extension.
 - **D4 · low · live** — Logs last under a day: journald is capped at 8 MB and `dashboard-deploy.service` writes three lines every ~2 minutes.
 - **D5 · low · code** — The rolling GitHub release keeps every build's hashed assets (`.github/workflows/deploy.yml:129-137`). A manual run validates the dispatch ref but tags `inputs.branch`.
-- **D6 · low · docs** — Docs drift. README and DEPLOYMENT describe LAN → :3001 directly. DEPLOYMENT lists `DASHBOARD_BRANCH` and `DEPLOYED_SHA_FILE`, which `deploy.sh` ignores, and omits `DASHBOARD_PORT`, `HEALTH_TIMEOUT`, `FORCE_DEPLOY`. `backend/.env.example` omits `HOST`, `LIBRARY_PATH`, `MONITORED_SERVICES`, `SEARCH_GAP_MS`, `NEW_ON_DIGITAL_DAYS`. README omits `/temp-history`.
+- **D6 · low · docs** — Docs drift. README and DEPLOYMENT describe LAN → :3001 directly. DEPLOYMENT lists `DASHBOARD_BRANCH` and `DEPLOYED_SHA_FILE`, which `deploy.sh` ignores, and omits `DASHBOARD_PORT`, `HEALTH_TIMEOUT`, `FORCE_DEPLOY`. The Home quick links need `QBITTORRENT_PUBLIC_URL` / `PLEX_PUBLIC_URL` in the server's `backend/.env` (documented in `.env.example` only). `backend/.env.example` omits `HOST`, `LIBRARY_PATH`, `MONITORED_SERVICES`, `SEARCH_GAP_MS`, `NEW_ON_DIGITAL_DAYS`. README omits `/temp-history`.

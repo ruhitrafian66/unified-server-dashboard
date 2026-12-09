@@ -54,6 +54,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Tests (name parsers, library rules, library routes on a temp folder)
+        run: npm test
+
+      - name: Deploy script tests (sandboxed; stubs for npm, systemctl, curl)
+        run: bash scripts/test-deploy.sh
+
       - name: Build frontend
         run: npm run build
 

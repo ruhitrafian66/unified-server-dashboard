@@ -8,11 +8,15 @@
  *   title/year/seasons/quality parsed from the release name and file names
  *   episodes  grouped by season (TV), extras/subtitles counted separately
  *   torrent   the matching qBittorrent torrent, if any
+ * A single-file movie owns the files that sit beside it under the same name
+ * (subtitles, .nfo, artwork): they count toward its size and go when it goes.
  * Junk (macOS "._*" files, .DS_Store, orphaned qBittorrent ".parts", empty
- * folders) is reported separately and can be cleaned up in one go.
+ * folders, subtitles whose video is gone) is reported separately and can be
+ * cleaned up in one go.
  *
  * Only media items (movie/tv/leftover, or anything with a torrent) can be
  * deleted. Other folders (personal files, app config) are read-only here.
+ * The classification rules themselves live in lib/libraryModel.js.
  */
 import express from 'express';
 import fs from 'fs/promises';
@@ -21,9 +25,7 @@ import { LIBRARY_PATH, DATA_DIR, getTmdbApiKey } from '../lib/config.js';
 import { JsonStore } from '../lib/jsonStore.js';
 import { tmdbGet } from '../lib/tmdb.js';
 import { qbGet, qbPost } from './qbAuth.js';
-import {
-  VIDEO_EXT, SUBTITLE_EXT, parseRelease, episodeOf, hasReleaseMarkers,
-} from '../lib/releaseName.js';
+import { classify, matchSidecars, markDuplicates, isSubtitle } from '../lib/libraryModel.js';
 
 const router = express.Router();
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -31,8 +33,7 @@ const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(
 const ROOT = path.resolve(LIBRARY_PATH);
 const SCAN_TTL_MS = 30_000;
 const MAX_FILES_PER_ITEM = 20_000;
-const SAMPLE = /(^|[\W_])sample([\W_]|$)/i;
-const MIN_MOVIE_BYTES = 150 * 1024 * 1024;
+const MAX_JUNK_LISTED = 200; // junk entries sent to the browser; cleanup uses the full list
 
 const isJunkFile = (name) => name.startsWith('._') || ['.DS_Store', 'Thumbs.db', 'desktop.ini'].includes(name);
 const PARTS = /^\.([0-9a-f]{40})\.parts$/i;
@@ -104,80 +105,6 @@ const torrentSummary = (t) => (t ? {
   eta: t.eta,
 } : null);
 
-// ─── Classification ──────────────────────────────────────────────────────────
-const classify = (name, isFile, files, torrent) => {
-  const parsed = parseRelease(name);
-  const videos = files.filter((f) => VIDEO_EXT.has(path.extname(f.rel).toLowerCase()));
-  const mainVideos = videos.filter((f) => !SAMPLE.test(f.rel));
-  const episodes = [];
-  const extras = [];
-  for (const v of mainVideos) {
-    const ep = episodeOf(v.rel);
-    if (ep) episodes.push({ ...ep, file: v.rel, size: v.size });
-    else extras.push(v);
-  }
-  const subtitles = files.filter((f) => SUBTITLE_EXT.has(path.extname(f.rel).toLowerCase())).length;
-  const markers = hasReleaseMarkers(name);
-
-  let kind;
-  if (episodes.length > 0 || (parsed.seasons.length > 0 && mainVideos.length > 0)) {
-    kind = 'tv';
-  } else if (mainVideos.length > 0) {
-    const big = mainVideos.filter((v) => v.size >= MIN_MOVIE_BYTES);
-    // A folder full of loose videos with no release-style name is personal media.
-    kind = (markers || big.length) && mainVideos.length <= 3 ? 'movie' : 'other';
-  } else {
-    kind = markers && !torrent ? 'leftover' : 'other';
-  }
-
-  // TV: fold episodes into seasons (dedupe repeated episode numbers).
-  let seasons = [];
-  if (kind === 'tv') {
-    const bySeason = new Map();
-    for (const e of episodes) {
-      if (!bySeason.has(e.season)) bySeason.set(e.season, new Map());
-      const s = bySeason.get(e.season);
-      if (!s.has(e.episode) || s.get(e.episode).size < e.size) s.set(e.episode, e);
-    }
-    seasons = [...bySeason.entries()].sort((a, b) => a[0] - b[0]).map(([season, eps]) => {
-      const list = [...eps.values()].sort((a, b) => a.episode - b.episode);
-      return {
-        season,
-        episodes: list.map((e) => ({ episode: e.episode, file: e.file, size: e.size })),
-        size: list.reduce((a, e) => a + e.size, 0),
-      };
-    });
-    // Release name says S01 but files have no SxxEyy: one season of loose files.
-    if (!seasons.length && parsed.seasons.length === 1) {
-      seasons = [{
-        season: parsed.seasons[0],
-        episodes: mainVideos.map((v, i) => ({ episode: i + 1, file: v.rel, size: v.size })),
-        size: mainVideos.reduce((a, v) => a + v.size, 0),
-      }];
-    }
-  }
-
-  const mainFile = kind === 'movie' ? mainVideos.sort((a, b) => b.size - a.size)[0] : null;
-
-  return {
-    kind,
-    title: parsed.title,
-    year: parsed.year,
-    // Quality from the folder name, falling back to the main file name.
-    quality: parsed.quality.length ? parsed.quality : parseRelease(mainFile?.rel || '').quality,
-    seasons,
-    episodeCount: seasons.reduce((a, s) => a + s.episodes.length, 0),
-    // The release name promises seasons that aren't on disk (partial download/selection).
-    missingSeasons: kind === 'tv' && seasons.length
-      ? parsed.seasons.filter((n) => !seasons.some((s) => s.season === n))
-      : [],
-    extras: extras.filter((x) => kind === 'tv' || x !== mainFile).map((x) => ({ file: x.rel, size: x.size })),
-    subtitles,
-    videoCount: mainVideos.length,
-    mainFile: mainFile ? { file: mainFile.rel, size: mainFile.size } : null,
-  };
-};
-
 // ─── Posters (TMDB), cached on disk ─────────────────────────────────────────
 const posterStore = new JsonStore(path.join(DATA_DIR, 'library-posters.json'), {}, { mode: 0o644 });
 let posterCache = null;
@@ -232,32 +159,63 @@ const scanLibrary = async () => {
 
   const entries = await fs.readdir(ROOT, { withFileTypes: true });
   const items = [];
-  const junk = [];
+  const junk = []; // { name, size, reason, type: 'file' | 'dir' }
 
+  // ── Top-level files ──
+  const topFiles = [];
   for (const e of entries) {
-    const abs = path.join(ROOT, e.name);
-    if (e.isSymbolicLink()) continue;
+    if (e.isSymbolicLink() || !e.isFile()) continue;
+    const st = await fs.stat(path.join(ROOT, e.name)).catch(() => null);
+    if (st) topFiles.push({ name: e.name, size: st.size, mtime: st.mtimeMs });
+  }
+  // Subtitles, .nfo and artwork named after a top-level video belong to it.
+  // A file that is a torrent's own content stays an item of its own.
+  const ownerOf = matchSidecars(topFiles.map((f) => f.name).filter((n) => !isJunkFile(n)));
+  const sidecarsOf = new Map(); // video name → [sidecar file]
+  for (const f of topFiles) {
+    const owner = ownerOf.get(f.name);
+    if (!owner || byTop.has(f.name)) continue;
+    if (!sidecarsOf.has(owner)) sidecarsOf.set(owner, []);
+    sidecarsOf.get(owner).push(f);
+  }
+  const isSidecar = (f) => (sidecarsOf.get(ownerOf.get(f.name)) || []).includes(f);
 
-    if (e.isFile()) {
-      const st = await fs.stat(abs).catch(() => null);
-      if (!st) continue;
-      const parts = e.name.match(PARTS);
-      if (isJunkFile(e.name) || (parts && !torrentHashes.has(parts[1].toLowerCase()) && torrents)) {
-        junk.push({ name: e.name, size: st.size, reason: parts ? 'Orphaned qBittorrent .parts file' : junkReason(e.name) });
-        continue;
-      }
-      if (parts) continue; // belongs to a live torrent
-      const files = [{ rel: e.name, size: st.size, mtime: st.mtimeMs }];
-      const torrent = byTop.get(e.name);
-      items.push({ name: e.name, isFile: true, size: st.size, mtime: st.mtimeMs, files, nestedJunk: [], torrent });
+  for (const f of topFiles) {
+    const parts = f.name.match(PARTS);
+    if (isJunkFile(f.name) || (parts && !torrentHashes.has(parts[1].toLowerCase()) && torrents)) {
+      junk.push({ name: f.name, size: f.size, reason: parts ? 'Orphaned qBittorrent .parts file' : junkReason(f.name), type: 'file' });
       continue;
     }
+    if (parts) continue; // belongs to a live torrent
+    if (isSidecar(f)) continue; // counted with its video below
+    const torrent = byTop.get(f.name);
+    if (!torrent && isSubtitle(f.name)) {
+      junk.push({ name: f.name, size: f.size, reason: 'Subtitle file without its video', type: 'file' });
+      continue;
+    }
+    const sidecars = sidecarsOf.get(f.name) || [];
+    const files = [f, ...sidecars].map((x) => ({ rel: x.name, size: x.size, mtime: x.mtime }));
+    items.push({
+      name: f.name,
+      isFile: true,
+      size: files.reduce((a, x) => a + x.size, 0),
+      mtime: f.mtime,
+      files,
+      sidecars: sidecars.map((x) => x.name),
+      nestedJunk: [],
+      torrent,
+    });
+  }
 
-    if (!e.isDirectory()) continue;
+  // ── Top-level folders ──
+  for (const e of entries) {
+    if (e.isSymbolicLink() || !e.isDirectory()) continue;
+    const abs = path.join(ROOT, e.name);
     const torrent = byTop.get(e.name);
-    // Only a literally empty folder is junk (one with empty sub-folders may be in use).
-    if (!torrent && (await fs.readdir(abs).catch(() => [null])).length === 0) {
-      junk.push({ name: e.name, size: 0, reason: 'Empty folder' });
+    // Only a literally empty folder is junk (one with empty sub-folders may be
+    // in use), and only when qBittorrent could confirm no torrent owns it.
+    if (torrents && !torrent && (await fs.readdir(abs).catch(() => [null])).length === 0) {
+      junk.push({ name: e.name, size: 0, reason: 'Empty folder', type: 'dir' });
       continue;
     }
     const { files, junk: nested, truncated } = await walk(abs);
@@ -268,6 +226,7 @@ const scanLibrary = async () => {
       size: files.reduce((a, f) => a + f.size, 0),
       mtime: Math.max(st?.mtimeMs || 0, ...files.slice(0, 5000).map((f) => f.mtime)),
       files,
+      sidecars: [],
       nestedJunk: nested,
       truncated,
       torrent,
@@ -275,7 +234,7 @@ const scanLibrary = async () => {
   }
 
   const classified = items.map((it) => {
-    const c = classify(it.name, it.isFile, it.files, it.torrent);
+    const c = classify(it.name, it.files, it.torrent);
     return {
       id: encodeId(it.name),
       name: it.name,
@@ -285,23 +244,15 @@ const scanLibrary = async () => {
       fileCount: it.files.length,
       truncated: Boolean(it.truncated),
       ...c,
+      // Top-level files deleted together with this item.
+      sidecars: it.sidecars,
       torrent: torrentSummary(it.torrent),
       deletable: c.kind !== 'other' || Boolean(it.torrent),
       _nestedJunk: it.nestedJunk,
     };
   });
 
-  // Duplicate movies/shows (same title + year), e.g. a 4K DV and a 4K SDR copy.
-  const groups = new Map();
-  for (const it of classified.filter((i) => i.kind === 'movie' || i.kind === 'tv')) {
-    const key = `${it.kind}|${it.title.toLowerCase()}|${it.year || ''}`;
-    groups.set(key, [...(groups.get(key) || []), it.id]);
-  }
-  for (const it of classified) {
-    const key = `${it.kind}|${it.title.toLowerCase()}|${it.year || ''}`;
-    const ids = groups.get(key);
-    it.duplicateOf = ids && ids.length > 1 ? ids.filter((x) => x !== it.id) : [];
-  }
+  markDuplicates(classified);
 
   await mapLimit(classified, 4, async (it) => {
     const p = await lookupPoster(it);
@@ -313,7 +264,7 @@ const scanLibrary = async () => {
   // cleanup — but never inside protected (non-media) folders.
   const nestedJunk = classified
     .filter((it) => it.deletable)
-    .flatMap((it) => it._nestedJunk.map((j) => ({ name: `${it.name}/${j.rel}`, size: j.size, reason: junkReason(j.rel) })));
+    .flatMap((it) => it._nestedJunk.map((j) => ({ name: `${it.name}/${j.rel}`, size: j.size, reason: junkReason(j.rel), type: 'file' })));
   for (const it of classified) delete it._nestedJunk;
 
   let disk = null;
@@ -329,7 +280,8 @@ const scanLibrary = async () => {
     torrentsAvailable: Boolean(torrents),
     disk,
     items: classified.sort((a, b) => b.size - a.size),
-    junk: { count: allJunk.length, size: allJunk.reduce((a, j) => a + j.size, 0), items: allJunk.slice(0, 200) },
+    // The complete list: POST /cleanup works from it. GET / sends a shortened copy.
+    junk: { count: allJunk.length, size: allJunk.reduce((a, j) => a + j.size, 0), items: allJunk },
   };
 };
 
@@ -348,14 +300,15 @@ const invalidate = () => { scanCache = null; };
 // ─── Routes ──────────────────────────────────────────────────────────────────
 router.get('/', h(async (req, res) => {
   const data = await getScan({ refresh: req.query.refresh === '1' });
-  // The list view doesn't need every episode file; the detail route has them.
   res.json({
     ...data,
+    // The list view doesn't need every episode file; the detail route has them.
     items: data.items.map(({ seasons, extras, ...rest }) => ({
       ...rest,
       seasonNumbers: seasons.map((s) => s.season),
       extrasCount: extras.length,
     })),
+    junk: { ...data.junk, items: data.junk.items.slice(0, MAX_JUNK_LISTED) },
   });
 }));
 
@@ -384,8 +337,13 @@ router.delete('/items/:id', h(async (req, res) => {
     await new Promise((r) => setTimeout(r, 1500));
   }
   await fs.rm(abs, { recursive: true, force: true });
+  // Subtitles and other files that sat beside a single-file movie go with it.
+  for (const sidecar of item.sidecars) {
+    const p = entryPath(sidecar);
+    if (p) await fs.rm(p, { force: true });
+  }
   invalidate();
-  console.log(`🗑️ Library: deleted "${name}" (${(item.size / 2 ** 30).toFixed(2)} GiB)${item.torrent ? ' + torrent' : ''}`);
+  console.log(`🗑️ Library: deleted "${name}" (${(item.size / 2 ** 30).toFixed(2)} GiB)${item.sidecars.length ? ` + ${item.sidecars.length} sidecar file(s)` : ''}${item.torrent ? ' + torrent' : ''}`);
   res.json({ success: true, freed: item.size, removedTorrent: Boolean(item.torrent) });
 }));
 
@@ -400,7 +358,10 @@ router.post('/cleanup', h(async (req, res) => {
     const target = rest.length ? path.resolve(base, ...rest) : base;
     if (!target.startsWith(`${ROOT}${path.sep}`)) continue;
     try {
-      await fs.rm(target, { recursive: !rest.length, force: true });
+      // Never recursive: rmdir refuses a folder that gained files since the
+      // scan, and rm without `recursive` refuses directories.
+      if (j.type === 'dir') await fs.rmdir(target);
+      else await fs.rm(target, { force: true });
       removed += 1;
       freed += j.size;
     } catch (err) {
