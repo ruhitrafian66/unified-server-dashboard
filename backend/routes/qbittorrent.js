@@ -149,8 +149,14 @@ router.get('/search/results/:id', h(async (req, res) => {
   if (req.query.offset) params.offset = parseInt(req.query.offset, 10);
   try {
     const response = await qbGet('/api/v2/search/results', params);
+    const resultCount = response.data.total ?? response.data.results?.length ?? 0;
     if (response.data.status === 'Stopped') {
-      finishLog(id, { status: 'completed', resultCount: response.data.total ?? response.data.results?.length ?? 0 });
+      finishLog(id, { status: 'completed', resultCount });
+    } else {
+      // Still running: remember the count, so a client that stops the job
+      // early leaves a correct log entry.
+      const entry = searchLogs.find((l) => l.searchId === id);
+      if (entry && entry.status === 'running') entry.resultCount = resultCount;
     }
     res.json(response.data);
   } catch (err) {
@@ -162,11 +168,16 @@ router.get('/search/results/:id', h(async (req, res) => {
 router.post('/search/stop', h(async (req, res) => {
   const id = parseInt(req.body?.id, 10);
   if (!Number.isFinite(id)) return res.status(400).json({ error: 'Search id is required' });
-  try {
-    await qbPost('/api/v2/search/stop', { id });
-  } catch (err) {
-    if (err.response?.status !== 404) throw err;
+  // Stop, then delete: qBittorrent keeps a stopped job and its results in
+  // memory until it is deleted. 404 means it is already gone.
+  for (const action of ['stop', 'delete']) {
+    try {
+      await qbPost(`/api/v2/search/${action}`, { id });
+    } catch (err) {
+      if (err.response?.status !== 404) throw err;
+    }
   }
+  finishLog(id, { status: 'completed' });
   res.json({ success: true });
 }));
 

@@ -15,7 +15,7 @@ function ConfirmModal({ title, message, children, onConfirm, onCancel, confirmTe
           <h2 className="modal-title" id="confirm-title">{title}</h2>
         </div>
 
-        <div className="modal-content">
+        <div className="confirm-body">
           <p style={{ color: 'var(--text-muted)', lineHeight: '1.5', fontSize: '0.875rem' }}>{message}</p>
           {children}
         </div>

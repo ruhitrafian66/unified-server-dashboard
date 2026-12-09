@@ -11,11 +11,13 @@ import usePolling from '../hooks/usePolling';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatBytes, formatSpeed, formatDuration, levelColor, apiError } from '../lib/format';
 
-// Links open the real web UIs on the same host the dashboard was loaded from.
+// Links to the real web UIs. The server says where they are (overview.links,
+// from QBITTORRENT_PUBLIC_URL / PLEX_PUBLIC_URL); otherwise assume the default
+// ports on the host the dashboard was loaded from.
 const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-const EXTERNAL_SERVICES = [
-  { name: 'qBittorrent', icon: '⬇️', url: `http://${host}:8080` },
-  { name: 'Plex', icon: '🎞️', url: `http://${host}:32400/web` },
+const externalServices = (links = {}) => [
+  { name: 'qBittorrent', icon: '⬇️', url: links.qbittorrent || `http://${host}:8080` },
+  { name: 'Plex', icon: '🎞️', url: links.plex || `http://${host}:32400/web` },
 ];
 
 function Tile({ label, value, sub, percent }) {
@@ -53,15 +55,16 @@ const containerState = (c) => {
 };
 
 // Chart configs live at module level so they don't trigger redraws every render.
-const CPU_CHART = {}; // HistoryChart defaults are the CPU % scale
+// The y axis fits the data; floor/ceil are the limits it never passes.
+const CPU_CHART = { floor: 0, ceil: 100, minSpan: 10 };
 const CPU_LEGEND = [['#4caf50', 'Normal (<60%)'], ['#ff9800', 'High (60–80%)'], ['#f44336', 'Critical (>80%)']];
 const pct = (v) => `${Math.round(v)}%`;
 
 // RK3566 SoC: comfortable below 60°C, warm above, throttles around 85°C.
 const TEMP_CHART = {
-  min: 30,
-  max: 90,
-  yTicks: [30, 45, 60, 75, 90],
+  floor: 0,
+  ceil: 120,
+  minSpan: 10,
   formatY: (v) => `${v}°`,
   colour: (v) => (v >= 75 ? '#f44336' : v >= 60 ? '#ff9800' : '#4caf50'),
 };
@@ -156,7 +159,7 @@ function Dashboard() {
       </div>
 
       {sectionErrors.length > 0 && online && (
-        <div className="inline-alert inline-alert-warn" style={{ margin: '0.75rem 1rem 0' }}>
+        <div className="inline-alert inline-alert-warn">
           Some data is unavailable: {sectionErrors.join(', ')}.
         </div>
       )}
@@ -181,7 +184,7 @@ function Dashboard() {
             label={sharedDisk ? `Storage · ${mediaVol.kind}` : 'Media storage'}
             value={mediaVol ? formatBytes(mediaVol.available, 0) : '—'}
             percent={mediaVol?.percent}
-            sub={mediaVol ? `free · ${mediaVol.percent.toFixed(0)}% used of ${formatBytes(mediaVol.size, 0)}` : null}
+            sub={mediaVol ? `free of ${formatBytes(mediaVol.used + mediaVol.available, 0)} · ${mediaVol.percent.toFixed(0)}% used` : null}
           />
           <Tile
             label={o.temperature != null ? 'Temperature' : 'Uptime'}
@@ -203,15 +206,12 @@ function Dashboard() {
       {/* Downloads & network */}
       <div className="card">
         <div className="card-header-row">
-          <h2>🛡️ Downloads &amp; VPN</h2>
+          <h2>{vpn ? '🛡️ Downloads & VPN' : '⬇️ Downloads'}</h2>
           <button className="link-button" onClick={() => navigate('/storage')}>Storage →</button>
         </div>
         <div className="status-list">
-          <StatusRow
-            state={vpn ? containerState(vpn) : 'idle'}
-            title="VPN tunnel (gluetun)"
-            sub={vpn ? vpn.status : 'Container not found'}
-          />
+          {/* Only when the stack runs a VPN container: qBittorrent may go direct. */}
+          {vpn && <StatusRow state={containerState(vpn)} title="VPN tunnel (gluetun)" sub={vpn.status} />}
           <StatusRow
             state={qbConn ? qbConn.state : 'bad'}
             title="qBittorrent"
@@ -224,23 +224,12 @@ function Dashboard() {
             )}
           />
         </div>
-        <div className={`${tvAutomation ? 'mobile-grid-2' : 'mobile-grid'} mt-1`}>
-          {/* The search queue belongs to TV automation, which is parked. */}
-          {tvAutomation && (
-            <button className="button button-secondary" onClick={() => setShowQueue(true)}>
-              <span>📋</span><span>Search queue</span>
-            </button>
-          )}
-          <button className="button button-secondary" onClick={() => setShowSearchLogs(true)}>
-            <span>🧾</span><span>Search logs</span>
-          </button>
-        </div>
       </div>
 
       {/* Quick actions */}
       <div className="card">
         <h2>⚡ Quick Actions</h2>
-        <div className="mobile-grid-2">
+        <div className="action-grid">
           <button className="button" onClick={() => navigate('/media?tab=torrents')}>
             <span>🔍</span><span>Find torrent</span>
           </button>
@@ -249,7 +238,16 @@ function Dashboard() {
               <span>📺</span><span>TV shows</span>
             </button>
           )}
-          {EXTERNAL_SERVICES.map((s) => (
+          <button className="button button-secondary" onClick={() => setShowSearchLogs(true)}>
+            <span>🧾</span><span>Search logs</span>
+          </button>
+          {/* The search queue belongs to TV automation, which is parked. */}
+          {tvAutomation && (
+            <button className="button button-secondary" onClick={() => setShowQueue(true)}>
+              <span>📋</span><span>Search queue</span>
+            </button>
+          )}
+          {externalServices(o.links).map((s) => (
             <a key={s.name} href={s.url} target="_blank" rel="noopener noreferrer"
               className="button button-secondary" style={{ textDecoration: 'none' }}>
               <span>{s.icon}</span><span>{s.name}</span>
@@ -298,7 +296,7 @@ function Dashboard() {
                   {d.kind} <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· {d.roles.join(' + ')}</span>
                 </span>
                 <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' }}>
-                  {formatBytes(d.used)} / {formatBytes(d.size)}
+                  {formatBytes(d.used)} / {formatBytes(d.used + d.available)}
                 </span>
               </div>
               <div className="meter" style={{ marginTop: 0 }}>

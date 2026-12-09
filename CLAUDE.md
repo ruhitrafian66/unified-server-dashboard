@@ -61,7 +61,6 @@ Audit of 2026-11-16, line numbers as of commit `befc6ea`. When you fix one, dele
 - **F2 · low · code** — The Past Shows progress bar resets 3 s after the POST returns, because the `finally` at `frontend/src/pages/PastShows.jsx:106-113` runs before the job ends. Download re-enables while the job is still running.
 - **F3 · low · code** — `QueuePopup` (`frontend/src/components/QueuePopup.jsx:22-27`) marks the first waiting item "processing", leaves out the job that is running (`current`), and prints `S01Eundefined` for season-pack jobs.
 - **F4 · low · code** — A stale response can overwrite a newer one: range switches in `HistoryCard.jsx:24-34`, and the type-ahead show search in `OngoingShows.jsx` and `PastShows.jsx`, which also sends one TMDB request per keystroke.
-- **F5 · low · code** — `TorrentSearch.jsx:55` polls from an async `setInterval`, so overlapping ticks can fetch results twice. Finished search jobs are stopped but never deleted in qBittorrent.
 
 ### Deploy / server
 

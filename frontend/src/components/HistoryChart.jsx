@@ -17,22 +17,48 @@ const fmtLabel = (ts, hours) => {
 // A gap longer than this between samples (1/min) means no data: break the line.
 const GAP_S = 5 * 60;
 
-// How many x-axis tick marks look good for each range
-const tickCount = (hours) => {
-  if (hours <= 6)  return 6;
-  if (hours <= 12) return 6;
-  if (hours <= 24) return 8;
-  return 8;
-};
+// The most x-axis intervals to draw for each range (fewer when labels don't fit).
+const tickCount = (hours) => (hours <= 12 ? 6 : 8);
+
+const NICE_STEPS = [1, 2, 5, 10, 20, 25, 50];
+
+/**
+ * Fit the y axis to the data: pad the range a little, widen it to at least
+ * `minSpan`, then snap both ends to a round step. `floor`/`ceil` are limits the
+ * axis never passes (0–100 for a percentage). Returns { min, max, ticks }.
+ */
+export function fitScale(values, { floor = -Infinity, ceil = Infinity, minSpan = 10 } = {}) {
+  let lo = Math.min(...values);
+  let hi = Math.max(...values);
+  if (!values.length || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+    lo = Number.isFinite(floor) ? floor : 0;
+    hi = Number.isFinite(ceil) ? ceil : lo + minSpan;
+  }
+  const pad = Math.max((hi - lo) * 0.1, (minSpan - (hi - lo)) / 2, 0);
+  lo = Math.max(floor, lo - pad);
+  hi = Math.min(ceil, hi + pad);
+  if (hi - lo < minSpan) {
+    // One side hit its limit: take the missing room on the other side.
+    if (lo === floor) hi = Math.min(ceil, lo + minSpan);
+    else lo = Math.max(floor, hi - minSpan);
+  }
+  const step = NICE_STEPS.find((s) => (hi - lo) / s <= 5) || 50;
+  const min = Math.max(floor, Math.floor(lo / step) * step);
+  const max = Math.min(ceil, Math.ceil(hi / step) * step);
+  const ticks = [];
+  for (let t = Math.ceil(min / step) * step; t <= max; t += step) ticks.push(t);
+  return { min, max, ticks };
+}
 
 /**
  * Time-series line chart on a canvas (no chart library).
- * `min`/`max` set the y scale, `yTicks` the grid lines, `formatY` their labels,
- * and `colour(v)` the line colour per value.
+ * The y axis fits itself to the samples on screen; `floor`/`ceil` bound it and
+ * `minSpan` stops a flat line from being blown up into noise. `formatY` labels
+ * the grid lines and `colour(v)` picks the line colour per value.
  */
 export default function HistoryChart({
   samples, hours, loading,
-  min = 0, max = 100, yTicks = [0, 25, 50, 75, 100],
+  floor = 0, ceil = 100, minSpan = 10,
   formatY = (v) => `${v}%`, colour = defaultColour, ariaLabel,
 }) {
   const canvasRef = useRef(null);
@@ -64,6 +90,11 @@ export default function HistoryChart({
 
     const fontSize = Math.round(9 * dpr);
     ctx.font = `${fontSize}px system-ui, sans-serif`;
+
+    // Scale to the samples inside the visible time range.
+    const endTs = samples?.length ? samples[samples.length - 1].t : 0;
+    const visible = (samples || []).filter((s) => s.t >= endTs - hours * 3600);
+    const { min, max, ticks: yTicks } = fitScale(visible.map((s) => s.v), { floor, ceil, minSpan });
 
     const toY = (v) => mt + chartH - ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * chartH;
 
@@ -101,10 +132,13 @@ export default function HistoryChart({
     }
 
     // --- X axis ticks ---
-    const ticks = tickCount(hours);
     const nowTs  = samples[samples.length - 1].t;
     const spanTs = hours * 3600;
     const startTs = nowTs - spanTs;
+    // Use as many ticks as fit without the labels touching. The first and
+    // last label sit inside the plot, so each gap must hold 1.5 labels.
+    const labelW = ctx.measureText(fmtLabel(nowTs, hours)).width + 8 * dpr;
+    const ticks = Math.max(2, Math.min(tickCount(hours), Math.floor(chartW / (labelW * 1.5))));
 
     for (let i = 0; i <= ticks; i++) {
       const ts = startTs + (spanTs / ticks) * i;
@@ -118,15 +152,16 @@ export default function HistoryChart({
       ctx.stroke();
 
       ctx.fillStyle = '#555570';
-      ctx.textAlign = 'center';
+      // Keep the first and last label inside the plot area.
+      ctx.textAlign = i === 0 ? 'left' : i === ticks ? 'right' : 'center';
       ctx.textBaseline = 'top';
       ctx.font = `${fontSize}px system-ui, sans-serif`;
-      ctx.fillText(fmtLabel(ts, hours), x, mt + chartH + 4 * dpr);
+      ctx.fillText(fmtLabel(ts, hours), x, mt + chartH + 6 * dpr);
     }
 
     // --- Line chart ---
     // Map each sample to canvas coords
-    const pts = samples.map((s) => ({
+    const pts = visible.map((s) => ({
       x: ml + ((s.t - startTs) / spanTs) * chartW,
       y: toY(s.v),
       v: s.v,
@@ -186,7 +221,7 @@ export default function HistoryChart({
     ctx.fillStyle = colour(last.v);
     ctx.fill();
 
-  }, [samples, hours, loading, min, max, yTicks, formatY, colour]);
+  }, [samples, hours, loading, floor, ceil, minSpan, formatY, colour]);
 
   // Re-draw whenever data or range changes
   useEffect(() => { draw(); }, [draw]);

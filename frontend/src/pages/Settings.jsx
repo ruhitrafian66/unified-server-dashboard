@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { useSettings } from '../contexts/SettingsContext';
 import { useToast } from '../App';
@@ -10,7 +9,7 @@ function SectionHeader({ title }) {
   return (
     <h3 style={{
       color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase',
-      letterSpacing: '0.08em', padding: '1rem 1rem 0.5rem',
+      letterSpacing: '0.08em', padding: '1rem 0.25rem 0.5rem',
     }}>
       {title}
     </h3>
@@ -34,7 +33,6 @@ function ToggleRow({ title, description, checked, onChange, disabled }) {
 }
 
 export default function Settings() {
-  const navigate = useNavigate();
   const { showToast } = useToast();
   const { omdbApiKey, setOmdbApiKey, tmdbConfigured, tvAutomation, saveTmdbKey } = useSettings();
 
@@ -56,6 +54,7 @@ export default function Settings() {
   const [isSavingAutoCheck, setIsSavingAutoCheck] = useState(false);
 
   const [health, setHealth] = useState(null);
+  const [healthFailed, setHealthFailed] = useState(false);
 
   useEffect(() => {
     axios.get('/api/qbittorrent/auto-stop/config')
@@ -67,7 +66,7 @@ export default function Settings() {
         setLimitsLoaded(true);
       })
       .catch((err) => setLimitsError(apiError(err)));
-    axios.get('/api/health').then((res) => setHealth(res.data)).catch(() => {});
+    axios.get('/api/health').then((res) => setHealth(res.data)).catch(() => setHealthFailed(true));
   }, []);
 
   // TV automation is parked on the server; its settings only load when it is on.
@@ -131,12 +130,6 @@ export default function Settings() {
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '1rem 1rem 0' }}>
-        <button className="button button-secondary" style={{ minWidth: 0, padding: '0.5rem 0.75rem' }}
-          onClick={() => navigate(-1)}>← Back</button>
-        <h2 style={{ fontSize: '1.1rem' }}>⚙️ Settings</h2>
-      </div>
-
       {/* TV automation (hidden while it is parked on the server) */}
       {tvAutomation && (
         <>
@@ -241,8 +234,8 @@ export default function Settings() {
       <SettingsCard>
         <div className="settings-info-row">
           <span>Server</span>
-          <span style={{ color: health ? 'var(--success)' : 'var(--danger)' }}>
-            {health ? `Online · ${window.location.host}` : 'Unreachable'}
+          <span style={{ color: health ? 'var(--success)' : healthFailed ? 'var(--danger)' : 'var(--text-muted)' }}>
+            {health ? `Online · ${window.location.host}` : healthFailed ? 'Unreachable' : 'Checking…'}
           </span>
         </div>
         <div className="settings-info-row">

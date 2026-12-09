@@ -239,10 +239,12 @@ export default function Media() {
   return (
     <div className="fade-in">
       {/* Tab bar */}
-      <div className="media-tabs">
+      <div className="mobile-tabs media-tabs" role="tablist" aria-label="Media section">
         {tabs.map(tab => (
           <button
             key={tab.id}
+            role="tab"
+            aria-selected={activeTab === tab.id}
             className={`mobile-tab ${activeTab === tab.id ? 'active' : ''}`}
             onClick={() => { setActiveTab(tab.id); clearSearch(); setSearching(false); }}
           >
@@ -304,7 +306,7 @@ export default function Media() {
                   value={searchQuery}
                   onChange={e => handleQueryChange(e.target.value)}
                 />
-                <button className="button button-secondary" onClick={() => { setSearching(false); clearSearch(); }}>
+                <button className="button button-secondary" aria-label="Close search" onClick={() => { setSearching(false); clearSearch(); }}>
                   ✕
                 </button>
               </div>
@@ -316,11 +318,11 @@ export default function Media() {
                     : 'Trending this week'}
                 </span>
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button className="button button-secondary" onClick={loadTrending} disabled={isLoadingTrending}>
+                  <button className="button button-secondary" aria-label="Refresh" onClick={loadTrending} disabled={isLoadingTrending}>
                     🔄
                   </button>
                   <button className="button" onClick={() => setSearching(true)}>
-                    🔍 Search
+                    <span>🔍</span><span>Search</span>
                   </button>
                 </div>
               </div>
@@ -395,7 +397,7 @@ export default function Media() {
                 </div>
               )}
               {!isLoadingTrending && activeTab === 'movies' && trending.length > 0 && moviesPage < moviesTotalPages && (
-                <div style={{ padding: '0 1rem 1rem' }}>
+                <div style={{ marginTop: '1rem' }}>
                   <button className="button button-secondary" style={{ width: '100%' }}
                     onClick={loadMoreMovies} disabled={loadingMoreMovies}>
                     {loadingMoreMovies ? 'Loading…' : 'Load more'}

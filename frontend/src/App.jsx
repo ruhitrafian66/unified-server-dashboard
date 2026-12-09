@@ -1,5 +1,5 @@
 import { useState, createContext, useContext, useCallback, useRef, useMemo } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, NavLink, Navigate, useSearchParams } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import Storage from './pages/Storage';
 import Media from './pages/Media';
@@ -35,10 +35,9 @@ function LegacyDownloads() {
 }
 
 function AppHeader() {
-  const location = useLocation();
   return (
     <header className="app-header">
-      {location.pathname !== '/settings' && <NavBar />}
+      <NavBar />
       <DownloadsBar />
     </header>
   );
@@ -47,6 +46,7 @@ function AppHeader() {
 function NavBar() {
   return (
     <nav className="navbar" aria-label="Main">
+      <div className="navbar-inner">
       <h1>Server Dashboard</h1>
       <div className="nav-links">
         {NAV_ITEMS.map((item) => (
@@ -55,6 +55,7 @@ function NavBar() {
             <span className="nav-text">{item.label}</span>
           </NavLink>
         ))}
+      </div>
       </div>
     </nav>
   );
