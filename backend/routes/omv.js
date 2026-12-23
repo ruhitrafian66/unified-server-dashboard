@@ -167,6 +167,21 @@ const VOLUME_ROLES = [
   ['/boot', 'Boot'],
 ];
 
+// Filesystems that hold user data; skips proc, cgroup, overlay, tmpfs, swap…
+const DATA_FSTYPES = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'f2fs', 'vfat', 'exfat', 'ntfs', 'ntfs3', 'fuseblk']);
+const SYSTEM_PREFIXES = ['/proc', '/sys', '/dev', '/run', '/var/lib/docker', '/var/lib/containerd', '/snap', '/boot'];
+
+const isDataMount = (mountPoint, info) =>
+  DATA_FSTYPES.has(info.fstype)
+  && /^\/dev\/(sd|nvme|mmcblk|vd|hd|md|dm-|mapper\/)/.test(info.source || '')
+  && !SYSTEM_PREFIXES.some((p) => mountPoint === p || mountPoint.startsWith(`${p}/`));
+
+/** "/mnt/photos" → "Photos", "/media/usb-backup" → "Usb backup". */
+const roleFromMount = (mountPoint) => {
+  const name = path.basename(mountPoint).replace(/[-_]+/g, ' ').trim();
+  return name ? name[0].toUpperCase() + name.slice(1) : 'Data';
+};
+
 const readSys = (p) => fs.readFile(p, 'utf8').then((v) => v.trim()).catch(() => null);
 
 /** Mount point → { majmin, source, fstype } from /proc/self/mountinfo. */
@@ -243,6 +258,34 @@ const readVolumes = async () => {
     const v = byDev.get(key);
     v.mounts.push(mountPoint);
     v.roles.push(role);
+  }
+  // Any other disk partition mounted on the host (e.g. a second SSD at
+  // /mnt/photos), named after its mount folder.
+  for (const [mountPoint, info] of mountInfo) {
+    if (!isDataMount(mountPoint, info)) continue;
+    let st;
+    try {
+      st = await fs.stat(mountPoint);
+    } catch {
+      continue;
+    }
+    const key = String(st.dev);
+    if (byDev.has(key)) continue;
+    let disk;
+    try {
+      disk = await readDisk(mountPoint);
+    } catch {
+      continue;
+    }
+    byDev.set(key, {
+      id: key,
+      device: info.source,
+      fstype: info.fstype,
+      ...(await describeDevice(info.majmin)),
+      mounts: [mountPoint],
+      roles: [roleFromMount(mountPoint)],
+      ...disk,
+    });
   }
   return [...byDev.values()].map(({ mountPoint, ...v }) => v);
 };

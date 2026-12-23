@@ -138,7 +138,9 @@ function Dashboard() {
   const systemVol = volumes.find((v) => v.roles.includes('System'));
   const mediaVol = volumes.find((v) => v.roles.includes('Media')) || systemVol;
   const sharedDisk = Boolean(systemVol && mediaVol && systemVol.id === mediaVol.id);
-  const fullVolumes = volumes.filter((v) => v.percent > 85 && (v.roles.includes('System') || v.roles.includes('Media')));
+  // Disks other than system, media and boot (e.g. a second SSD for photos).
+  const extraVolumes = volumes.filter((v) => !v.roles.some((r) => ['System', 'Media', 'Boot'].includes(r)));
+  const fullVolumes = volumes.filter((v) => v.percent > 85 && !(v.roles.length === 1 && v.roles[0] === 'Boot'));
   const qb = o.torrentClient;
   const qbConn = qb ? TORRENT_CONNECTION[qb.connection] || { state: 'warn', label: qb.connection } : null;
   const vpn = o.containers?.find((c) => c.name === 'gluetun');
@@ -167,7 +169,7 @@ function Dashboard() {
       {/* System */}
       <div className="card">
         <h2>📊 System</h2>
-        <div className="tile-grid">
+        <div className={`tile-grid${extraVolumes.length === 1 ? ' tile-grid-5' : ''}`}>
           <Tile
             label="CPU"
             value={o.cpu?.percent != null ? `${o.cpu.percent.toFixed(0)}%` : '—'}
@@ -186,6 +188,15 @@ function Dashboard() {
             percent={mediaVol?.percent}
             sub={mediaVol ? `free of ${formatBytes(mediaVol.used + mediaVol.available, 0)} · ${mediaVol.percent.toFixed(0)}% used` : null}
           />
+          {extraVolumes.map((v) => (
+            <Tile
+              key={v.id}
+              label={`${v.roles.join(' + ')} · ${v.kind}`}
+              value={formatBytes(v.available, 0)}
+              percent={v.percent}
+              sub={`free of ${formatBytes(v.used + v.available, 0)} · ${v.percent.toFixed(0)}% used`}
+            />
+          ))}
           <Tile
             label={o.temperature != null ? 'Temperature' : 'Uptime'}
             value={o.temperature != null ? `${o.temperature.toFixed(0)}°C` : formatDuration(o.uptime)}
@@ -198,7 +209,7 @@ function Dashboard() {
             {v.roles.includes('System') && v.roles.includes('Media')
               ? <>The {v.kind} holding both the system and your media is {v.percent.toFixed(0)}% full — {formatBytes(v.available)} left.
                 {' '}Downloads stop when it fills{v.reserved > 0 ? `; system services keep a ${formatBytes(v.reserved, 0)} reserve` : ''}.</>
-              : <>{v.roles.includes('System') ? 'System disk' : 'Media storage'} ({v.kind}) is {v.percent.toFixed(0)}% full — {formatBytes(v.available)} left.</>}
+              : <>{v.roles.includes('System') ? 'System disk' : v.roles.includes('Media') ? 'Media storage' : `${v.roles.join(' + ')} disk`} ({v.kind}) is {v.percent.toFixed(0)}% full — {formatBytes(v.available)} left.</>}
           </div>
         ))}
       </div>
